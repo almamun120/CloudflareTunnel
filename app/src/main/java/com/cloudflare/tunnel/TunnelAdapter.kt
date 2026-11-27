@@ -76,13 +76,22 @@ class TunnelAdapter(
         fun bind(instance: TunnelInstance) {
             val cfg = instance.config
             val named = cfg.tunnelType == TunnelType.NAMED
+            val client = cfg.tunnelType == TunnelType.CLIENT
             tvName.text = instance.name
-            tvType.text = if (named) "NAMED" else "QUICK"
+            tvType.text = when (cfg.tunnelType) {
+                TunnelType.NAMED -> "NAMED"
+                TunnelType.CLIENT -> "CLIENT"
+                else -> "QUICK"
+            }
 
             tvConfig.text = buildString {
-                append("${cfg.protocol}://localhost:${cfg.localPort}")
-                if (named && cfg.hostname.isNotBlank()) append("  →  ${cfg.hostname}")
-                if (cfg.hasFirebase() && cfg.enableFirebaseSync) append("  ·  ☁ Firebase")
+                if (client) {
+                    append("127.0.0.1:${cfg.localPort}  ←  ${cfg.hostname}")
+                } else {
+                    append("${cfg.protocol}://localhost:${cfg.localPort}")
+                    if (named && cfg.hostname.isNotBlank()) append("  →  ${cfg.hostname}")
+                    if (cfg.tunnelType == TunnelType.QUICK && cfg.hasFirebase() && cfg.enableFirebaseSync) append("  ·  ☁ Firebase")
+                }
             }
 
             val hasUrl = instance.tunnelUrl.isNotBlank()
@@ -101,7 +110,7 @@ class TunnelAdapter(
                 btnToggle.backgroundTintList = ColorStateList.valueOf(red)
 
                 tvUrl.visibility = View.VISIBLE
-                tvUrl.text = if (hasUrl) instance.tunnelUrl else "Waiting for public URL…"
+                tvUrl.text = if (hasUrl) instance.tunnelUrl else if (client) "Starting local proxy…" else "Waiting for public URL…"
             } else {
                 tvStatus.text = "STOPPED"
                 tvStatus.setTextColor(Color.parseColor("#8C98B5"))
@@ -118,14 +127,14 @@ class TunnelAdapter(
 
             val urlActions = instance.isRunning && hasUrl
             btnCopy.isEnabled = urlActions
-            btnQr.isEnabled = urlActions
+            btnQr.isEnabled = urlActions && !client
             btnCopy.alpha = if (urlActions) 1f else 0.3f
-            btnQr.alpha = if (urlActions) 1f else 0.3f
+            btnQr.alpha = if (urlActions && !client) 1f else 0.3f
             btnEdit.alpha = if (instance.isRunning) 0.3f else 1f
 
             btnToggle.setOnClickListener { if (instance.isRunning) onStop(instance) else onStart(instance) }
             btnCopy.setOnClickListener { if (urlActions) onCopyUrl(instance) }
-            btnQr.setOnClickListener { if (urlActions) onQr(instance) }
+            btnQr.setOnClickListener { if (urlActions && !client) onQr(instance) }
             btnEdit.setOnClickListener { onEdit(instance) }
             btnDelete.setOnClickListener { onDelete(instance) }
             card.setOnClickListener { onSelect(instance) }

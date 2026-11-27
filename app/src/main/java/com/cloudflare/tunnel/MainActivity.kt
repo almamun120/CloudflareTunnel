@@ -31,6 +31,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.cloudflare.tunnel.databinding.ActivityMainBinding
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.textfield.TextInputLayout
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -209,25 +210,58 @@ class MainActivity : AppCompatActivity() {
         val swFirebase = view.findViewById<CompoundButton>(R.id.switchFirebaseSync)
         val etFbUrl = view.findViewById<EditText>(R.id.etFirebaseDatabaseUrl)
         val etFbKey = view.findViewById<EditText>(R.id.etFirebaseApiKey)
+        val layoutFirebase = view.findViewById<LinearLayout>(R.id.layoutFirebase)
+        val layoutClient = view.findViewById<LinearLayout>(R.id.layoutClient)
+        val tilPort = view.findViewById<TextInputLayout>(R.id.tilPort)
+        val etClientHost = view.findViewById<EditText>(R.id.etClientHostname)
+        val etTokenId = view.findViewById<EditText>(R.id.etServiceTokenId)
+        val etTokenSecret = view.findViewById<EditText>(R.id.etServiceTokenSecret)
 
-        val protocols = arrayOf("http", "https", "tcp", "ssh")
-        spProtocol.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, protocols)
+        // Quick টানেল শুধু HTTP(S) সাপোর্ট করে; Named টানেলে ingress দিয়ে সব প্রোটোকল চলে
+        val quickProtocols = arrayOf("http", "https")
+        val namedProtocols = arrayOf("http", "https", "tcp", "ssh", "rdp", "smb")
 
-        fun applyType(named: Boolean) { layoutNamed.visibility = if (named) View.VISIBLE else View.GONE }
-        rgType.setOnCheckedChangeListener { _, id -> applyType(id == R.id.rbNamedTunnel) }
+        fun currentType(): TunnelType = when (rgType.checkedRadioButtonId) {
+            R.id.rbNamedTunnel -> TunnelType.NAMED
+            R.id.rbClientTunnel -> TunnelType.CLIENT
+            else -> TunnelType.QUICK
+        }
+
+        fun applyType(t: TunnelType) {
+            layoutNamed.visibility = if (t == TunnelType.NAMED) View.VISIBLE else View.GONE
+            layoutClient.visibility = if (t == TunnelType.CLIENT) View.VISIBLE else View.GONE
+            // Firebase শুধু Quick (random URL) টানেলের জন্য
+            layoutFirebase.visibility = if (t == TunnelType.QUICK) View.VISIBLE else View.GONE
+            spProtocol.visibility = if (t == TunnelType.CLIENT) View.GONE else View.VISIBLE
+            tilPort.hint = if (t == TunnelType.CLIENT) "Local proxy port (RDP app → 127.0.0.1:port)" else "Local port"
+            val list = if (t == TunnelType.NAMED) namedProtocols else quickProtocols
+            val cur = spProtocol.selectedItem as? String
+            spProtocol.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, list)
+            spProtocol.setSelection(list.indexOf(cur).coerceAtLeast(0))
+        }
+        rgType.setOnCheckedChangeListener { _, _ -> applyType(currentType()) }
+        applyType(TunnelType.QUICK)
         swFirebase.setOnCheckedChangeListener { _, on -> etFbUrl.isEnabled = on; etFbKey.isEnabled = on }
 
         // ── আগের মান ──
         if (existing != null) {
             val c = existing.config
             etName.setText(existing.name)
-            val named = c.tunnelType == TunnelType.NAMED
-            rgType.check(if (named) R.id.rbNamedTunnel else R.id.rbQuickTunnel)
-            applyType(named)
+            rgType.check(when (c.tunnelType) {
+                TunnelType.NAMED -> R.id.rbNamedTunnel
+                TunnelType.CLIENT -> R.id.rbClientTunnel
+                else -> R.id.rbQuickTunnel
+            })
+            applyType(c.tunnelType)
+            if (c.tunnelType == TunnelType.CLIENT) {
+                etClientHost.setText(c.hostname)
+                etTokenId.setText(c.serviceTokenId); etTokenSecret.setText(c.serviceTokenSecret)
+            }
             etCfName.setText(c.tunnelName); etCfId.setText(c.tunnelId)
-            etHost.setText(c.hostname); etCred.setText(c.credentialsFile)
+            if (c.tunnelType == TunnelType.NAMED) etHost.setText(c.hostname)
+            etCred.setText(c.credentialsFile)
             etPort.setText(c.localPort.toString())
-            spProtocol.setSelection(protocols.indexOf(c.protocol).coerceAtLeast(0))
+            spProtocol.setSelection((if (c.tunnelType == TunnelType.NAMED) namedProtocols else quickProtocols).indexOf(c.protocol).coerceAtLeast(0))
             swFirebase.isChecked = c.enableFirebaseSync
             etFbUrl.setText(c.firebaseDatabaseUrl); etFbKey.setText(c.firebaseApiKey)
         }
@@ -284,7 +318,10 @@ class MainActivity : AppCompatActivity() {
 
         dialog.setOnShowListener {
             dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
-                val named = rgType.checkedRadioButtonId == R.id.rbNamedTunnel
+                val type = currentType()
+                val named = type == TunnelType.NAMED
+                val client = type == TunnelType.CLIENT
+                val quick = type == TunnelType.QUICK
                 val port = etPort.text.toString().trim().toIntOrNull() ?: 0
                 val cfName = etCfName.text.toString().trim()
                 val cfId = etCfId.text.toString().trim()
@@ -296,23 +333,33 @@ class MainActivity : AppCompatActivity() {
                     toast("Tunnel name / ID / hostname / file may only contain letters, digits and - _ . : / @"); return@setOnClickListener
                 }
                 if (named && cfName.isBlank() && cfId.isBlank()) { toast("Named tunnel needs a tunnel name or ID"); return@setOnClickListener }
-                if (swFirebase.isChecked && !etFbUrl.text.toString().trim().startsWith("https://")) {
+                if (quick && swFirebase.isChecked && !etFbUrl.text.toString().trim().startsWith("https://")) {
                     toast("Firebase URL must start with https://"); return@setOnClickListener
+                }
+                val clientHost = etClientHost.text.toString().trim().removePrefix("https://").removePrefix("http://").trimEnd('/')
+                val tokenId = etTokenId.text.toString().trim()
+                val tokenSecret = etTokenSecret.text.toString().trim()
+                if (client) {
+                    if (clientHost.isBlank() || !isSafeToken(clientHost)) { toast("Enter the tunnel's public hostname (e.g. pc.example.com)"); return@setOnClickListener }
+                    if (!isSafeToken(tokenId) || !isSafeToken(tokenSecret)) { toast("Service token may only contain letters, digits and - _ . : / @"); return@setOnClickListener }
+                    if (tokenId.isBlank() != tokenSecret.isBlank()) { toast("Fill both Service token ID and secret, or leave both empty"); return@setOnClickListener }
                 }
 
                 val name = etName.text.toString().trim().ifBlank { existing?.name ?: "Tunnel :$port" }
-                val protocol = protocols[spProtocol.selectedItemPosition]
+                val protocol = if (client) "tcp" else (spProtocol.selectedItem as? String ?: "http")
                 val cfg = TunnelConfig(
-                    tunnelType = if (named) TunnelType.NAMED else TunnelType.QUICK,
+                    tunnelType = type,
                     tunnelName = if (named) cfName else "",
                     tunnelId = if (named) cfId else "",
                     credentialsFile = if (named) cred else "",
-                    hostname = if (named) host else "",
+                    hostname = when (type) { TunnelType.NAMED -> host; TunnelType.CLIENT -> clientHost; else -> "" },
                     localPort = port,
                     protocol = protocol,
-                    firebaseDatabaseUrl = etFbUrl.text.toString().trim(),
-                    firebaseApiKey = etFbKey.text.toString().trim(),
-                    enableFirebaseSync = swFirebase.isChecked
+                    firebaseDatabaseUrl = if (quick) etFbUrl.text.toString().trim() else "",
+                    firebaseApiKey = if (quick) etFbKey.text.toString().trim() else "",
+                    enableFirebaseSync = quick && swFirebase.isChecked,
+                    serviceTokenId = if (client) tokenId else "",
+                    serviceTokenSecret = if (client) tokenSecret else ""
                 )
                 if (existing == null) {
                     tunnelManager.addInstance(TunnelInstance(name = name, config = cfg))
@@ -325,6 +372,7 @@ class MainActivity : AppCompatActivity() {
                     c.localPort = cfg.localPort; c.protocol = cfg.protocol
                     c.firebaseDatabaseUrl = cfg.firebaseDatabaseUrl; c.firebaseApiKey = cfg.firebaseApiKey
                     c.enableFirebaseSync = cfg.enableFirebaseSync
+                    c.serviceTokenId = cfg.serviceTokenId; c.serviceTokenSecret = cfg.serviceTokenSecret
                     tunnelManager.updateInstance(existing)
                     postSystemLog("[INFO] ✓ Updated tunnel: $name (port $port)")
                 }

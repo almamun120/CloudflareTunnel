@@ -2,7 +2,16 @@
 
 Quick + **Named** টানেল, credentials ইমপোর্ট, **Backup/Restore**, এবং টানেলের URL **Firebase Realtime DB**-তে সিঙ্ক — সব ফিচার আগের মতোই আছে।
 
-## এই ভার্সনে ঠিক/নতুন
+## v1.1 — Named টানেলে সব প্রোটোকল + ফোন ক্লায়েন্ট
+- **Firebase শুধু Quick (random URL) টানেলে**: Named/Client নির্বাচন করলে Firebase সেকশন লুকিয়ে যায়, আর সেভ করা পুরনো সেটিং থাকলেও Named-এ সিঙ্ক হয় না।
+- **Named টানেলে `rdp`, `smb`, `tcp`, `ssh`, `http`, `https`**: অ্যাপ এখন প্রতি টানেলের জন্য `ingress` সহ `config.yml` নিজে বানায় (`tunnel --config … run <name>`), তাই `rdp://localhost:3389`, `smb://localhost:445` ইত্যাদি সরাসরি চলে। Hostname ফাঁকা থাকলে একটাই catch-all rule হয়। Quick টানেলে শুধু `http/https` (trycloudflare অন্য প্রোটোকল দেয় না)।
+  - FTP-র আলাদা স্কিম নেই; `tcp` দিয়ে port 21 টানেল করা যায়, কিন্তু passive data port-এর কারণে সাধারণত ট্রান্সফার চলে না। SFTP/SMB ব্যবহার করুন।
+- **Client মোড (নতুন)**: ফোনে `cloudflared access tcp --hostname <host> --url 127.0.0.1:<port>` চালায়। এরপর RDP/SMB অ্যাপে `127.0.0.1:<port>` দিন। Cloudflare Access দিয়ে সুরক্ষিত হোস্টের জন্য Service Token (ID + Secret) দিন (Android-এ ব্রাউজার-লগইন চলে না)।
+  - Service Token Secret অ্যাপের প্রাইভেট স্টোরেজে থাকে; Backup-এ "Include secrets" না দিলে বাদ যায়।
+
+> এই ভার্সন এখানে কম্পাইল/টেস্ট করা হয়নি — GitHub Actions-এ বিল্ড করে যাচাই করুন।
+
+## আগের ভার্সনে ঠিক/নতুন
 - **নতুন ডার্ক UI** (Cloudflare-অরেঞ্জ): বাইনারি কার্ড, টানেল কার্ড (QUICK/NAMED ব্যাজ, LIVE/CONNECTING), কনসোল, "New tunnel" বাটন; Add/Edit একই আধুনিক ডায়ালগ।
 - **Named tunnel**: কানেকশন রেজিস্টার হলে তবেই LIVE; URL এখন সবসময় `https://` সহ (কপি/QR ঠিক); tunnel name ফাঁকা থাকলে ID ব্যবহার; Firebase এখন Named-এও চলে।
 - **Backup/Restore**: এখন `.cloudflared` ফোল্ডারের সাথে **সব টানেল কনফিগও** (`tunnels.json`) ব্যাকআপ হয়, রিস্টোরে মার্জ হয়। রিস্টোরে **Zip-Slip** (../ পাথ) ও zip-bomb প্রতিরোধ। Firebase key ব্যাকআপে রাখা ঐচ্ছিক।

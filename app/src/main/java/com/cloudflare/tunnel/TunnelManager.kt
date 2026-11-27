@@ -88,7 +88,9 @@ class TunnelManager(private val context: Context) {
     // ═══════════════════════════════════════════════════
 
     private fun getFirebaseService(instance: TunnelInstance): FirebaseService? {
-        if (!instance.config.hasFirebase() || !instance.config.enableFirebaseSync) {
+        // Firebase শুধু Quick (random URL) টানেলের জন্য; Named/Client-এ কখনো না
+        if (instance.config.tunnelType != TunnelType.QUICK ||
+            !instance.config.hasFirebase() || !instance.config.enableFirebaseSync) {
             return null
         }
 
@@ -179,7 +181,9 @@ class TunnelManager(private val context: Context) {
             metricsPort = obj.optInt("metricsPort", 9090),
             firebaseDatabaseUrl = obj.optString("firebaseDatabaseUrl", ""),
             firebaseApiKey = obj.optString("firebaseApiKey", ""),
-            enableFirebaseSync = obj.optBoolean("enableFirebaseSync", false)
+            enableFirebaseSync = obj.optBoolean("enableFirebaseSync", false),
+            serviceTokenId = obj.optString("serviceTokenId", ""),
+            serviceTokenSecret = obj.optString("serviceTokenSecret", "")
         )
     )
 
@@ -189,7 +193,7 @@ class TunnelManager(private val context: Context) {
         val out = JSONArray()
         for (i in 0 until src.length()) {
             val o = JSONObject(src.getJSONObject(i).toString())
-            if (!includeSecrets) o.put("firebaseApiKey", "")
+            if (!includeSecrets) { o.put("firebaseApiKey", ""); o.put("serviceTokenSecret", "") }
             out.put(o)
         }
         return JSONObject().put("version", 1).put("tunnels", out).toString(2)
@@ -215,6 +219,8 @@ class TunnelManager(private val context: Context) {
                     c.firebaseDatabaseUrl = inst.config.firebaseDatabaseUrl
                     if (inst.config.firebaseApiKey.isNotBlank()) c.firebaseApiKey = inst.config.firebaseApiKey
                     c.enableFirebaseSync = inst.config.enableFirebaseSync
+                    c.serviceTokenId = inst.config.serviceTokenId
+                    if (inst.config.serviceTokenSecret.isNotBlank()) c.serviceTokenSecret = inst.config.serviceTokenSecret
                 } else {
                     tunnelInstances[inst.id] = TunnelInstanceRuntime(inst)
                 }
@@ -329,6 +335,8 @@ class TunnelManager(private val context: Context) {
                     put("firebaseDatabaseUrl", runtime.instance.config.firebaseDatabaseUrl)
                     put("firebaseApiKey", runtime.instance.config.firebaseApiKey)
                     put("enableFirebaseSync", runtime.instance.config.enableFirebaseSync)
+                    put("serviceTokenId", runtime.instance.config.serviceTokenId)
+                    put("serviceTokenSecret", runtime.instance.config.serviceTokenSecret)
                 }
                 array.put(obj)
             }
@@ -430,6 +438,8 @@ class TunnelManager(private val context: Context) {
             existing.config.firebaseDatabaseUrl = instance.config.firebaseDatabaseUrl
             existing.config.firebaseApiKey = instance.config.firebaseApiKey
             existing.config.enableFirebaseSync = instance.config.enableFirebaseSync
+            existing.config.serviceTokenId = instance.config.serviceTokenId
+            existing.config.serviceTokenSecret = instance.config.serviceTokenSecret
             
             Log.d(TAG, "Updated instance ${instance.id} to port ${instance.config.localPort}")
             saveInstances()
@@ -504,7 +514,7 @@ class TunnelManager(private val context: Context) {
         log(instance.id, "[INFO] Starting tunnel: ${instance.name}")
         log(instance.id, "[INFO] Config: ${instance.config.describe()}")
 
-        if (instance.config.hasFirebase() && instance.config.enableFirebaseSync) {
+        if (instance.config.tunnelType == TunnelType.QUICK && instance.config.hasFirebase() && instance.config.enableFirebaseSync) {
             log(instance.id, "[INFO] Firebase sync enabled")
         }
 
@@ -552,6 +562,14 @@ class TunnelManager(private val context: Context) {
 
             // Set running BEFORE starting log job
             instance.isRunning = true
+
+            // CLIENT মোড: লোকাল প্রক্সি চালু হলেই "LIVE" — RDP/SMB অ্যাপে 127.0.0.1:PORT দিন
+            if (instance.config.tunnelType == TunnelType.CLIENT) {
+                instance.tunnelUrl = "127.0.0.1:${instance.config.localPort}"
+                instance.isConnected = true
+                log(instance.id, "[SUCCESS] ✓ Local proxy listening: ${instance.tunnelUrl}  (→ ${instance.config.hostname})")
+                scope.launch(Dispatchers.Main) { tunnelUrlCallback?.invoke(instance.id, instance.tunnelUrl) }
+            }
 
             // Save running state immediately
             saveRunningState()
@@ -807,15 +825,47 @@ exec "$binaryPath" $cmdArgs 2>&1
         }
     }
 
+    /** Named টানেলের ingress কনফিগ (config.yml) বানায় — rdp/smb/tcp/ssh/http/https সব এখানে থেকেই চলে। */
+    private fun writeNamedConfig(instance: TunnelInstance): File {
+        val c = instance.config
+        val svc = "${c.protocol}://localhost:${c.localPort}"
+        val host = c.hostname.trim().removePrefix("https://").removePrefix("http://").trimEnd('/')
+        val originReq = if (c.protocol == "https") "    originRequest:\n      noTLSVerify: true\n" else ""
+        val yml = buildString {
+            append("ingress:\n")
+            if (host.isNotBlank()) {
+                append("  - hostname: $host\n")
+                append("    service: $svc\n")
+                append(originReq)
+                append("  - service: http_status:404\n")
+            } else {
+                append("  - service: $svc\n")
+                append(originReq)
+            }
+        }
+        val f = File(context.filesDir, "tunnel_cfg_${instance.id}.yml")
+        f.writeText(yml)
+        log(instance.id, "[INFO] ingress: ${if (host.isNotBlank()) "$host -> " else ""}$svc")
+        return f
+    }
+
     private fun createWrapperScript(instance: TunnelInstance, prefixDir: File): File {
         val binaryPath = getBinaryPath()
         val home = context.filesDir.absolutePath
         val tmpDir = File(prefixDir, "tmp").absolutePath
         val config = instance.config
+        val isClient = config.tunnelType == TunnelType.CLIENT
 
         val args = buildString {
+            if (isClient) {
+                // ফোন ক্লায়েন্ট: cloudflared access tcp --hostname H --url 127.0.0.1:PORT
+                val host = config.hostname.trim().removePrefix("https://").removePrefix("http://").trimEnd('/')
+                append("access tcp --hostname $host --url 127.0.0.1:${config.localPort}")
+                return@buildString
+            }
+
             append("tunnel")
-            
+
             // 1. Global/Common Flags first
             append(" --no-autoupdate")
             if (config.logLevel != "info") append(" --loglevel ${config.logLevel}")
@@ -823,10 +873,14 @@ exec "$binaryPath" $cmdArgs 2>&1
             if (config.enableMetrics) append(" --metrics localhost:${config.metricsPort}")
 
             if (config.tunnelType == TunnelType.NAMED) {
-                // 2. Command
+                // 2. ingress কনফিগ ফাইল (global flag — run-এর আগে)
+                val cfgFile = writeNamedConfig(instance)
+                append(" --config \"${cfgFile.absolutePath}\"")
+
+                // 3. Command
                 append(" run")
-                
-                // 3. Command-specific flags
+
+                // 4. Command-specific flags
                 if (config.credentialsFile.isNotBlank()) {
                     // Smart path resolution for credentials
                     val credFile = when {
@@ -834,26 +888,26 @@ exec "$binaryPath" $cmdArgs 2>&1
                         File(context.filesDir, config.credentialsFile).exists() -> File(context.filesDir, config.credentialsFile)
                         else -> File(File(context.filesDir, ".cloudflared"), config.credentialsFile)
                     }
-                    
+
                     if (!credFile.exists()) {
                         log(instance.id, "[ERROR] Credentials file not found. Checked: ${credFile.absolutePath}")
                     }
-                    
+
                     append(" --credentials-file \"${credFile.absolutePath}\"")
                 }
 
-                // Add the local URL mapping for the named tunnel
-                // This prevents the "No ingress rules were defined" 503 error
-                if (config.protocol == "https") append(" --no-tls-verify")
-                append(" --url ${config.protocol}://localhost:${config.localPort}")
-                
-                // 4. Positional Argument (Tunnel Name/ID) MUST be last
+                // 5. Positional Argument (Tunnel Name/ID) MUST be last
                 append(" \"${config.tunnelName.ifBlank { config.tunnelId }}\"")
             } else {
                 if (config.protocol == "https") append(" --no-tls-verify")
                 append(" --url ${config.protocol}://localhost:${config.localPort}")
             }
         }
+
+        // Service token (শুধু CLIENT) — লগে "Args:" এ দেখানো হয় না
+        val tokenArgs = if (isClient && config.serviceTokenId.isNotBlank() && config.serviceTokenSecret.isNotBlank())
+            " --service-token-id \"${config.serviceTokenId}\" --service-token-secret \"${config.serviceTokenSecret}\""
+        else ""
 
         val script = """#!/system/bin/sh
 export PREFIX="${prefixDir.absolutePath}"
@@ -871,7 +925,7 @@ echo "Args: $args"
 echo "=========================================="
 
 cd "$home"
-exec "$binaryPath" $args 2>&1
+exec "$binaryPath" $args$tokenArgs 2>&1
 """
 
         val wrapperFile = File(getWrapperPath(instance.id))

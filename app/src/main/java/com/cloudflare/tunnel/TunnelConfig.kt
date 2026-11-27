@@ -5,7 +5,7 @@ import kotlinx.parcelize.Parcelize
 
 @Parcelize
 enum class TunnelType : Parcelable {
-    QUICK, NAMED
+    QUICK, NAMED, CLIENT   // CLIENT = cloudflared access tcp (ফোন ক্লায়েন্ট)
 }
 
 @Parcelize
@@ -27,16 +27,21 @@ data class TunnelConfig(
     // Firebase settings
     var firebaseDatabaseUrl: String = "",
     var firebaseApiKey: String = "",
-    var enableFirebaseSync: Boolean = false
+    var enableFirebaseSync: Boolean = false,
+
+    // CLIENT মোড: Cloudflare Access service token (ঐচ্ছিক)
+    var serviceTokenId: String = "",
+    var serviceTokenSecret: String = ""
 ) : Parcelable {
 
-    fun describe(): String =
-        if (tunnelType == TunnelType.QUICK) {
-            "${protocol}://localhost:${localPort} (quick tunnel)"
-        } else {
+    fun describe(): String = when (tunnelType) {
+        TunnelType.QUICK -> "${protocol}://localhost:${localPort} (quick tunnel)"
+        TunnelType.NAMED -> {
             val idPart = if (tunnelId.isNotBlank()) " [ID: ${tunnelId.take(8)}...]" else ""
             "${protocol}://localhost:${localPort} -> $tunnelName$idPart ($hostname)"
         }
+        TunnelType.CLIENT -> "127.0.0.1:${localPort} <- $hostname (access client)"
+    }
 
     fun hasFirebase(): Boolean =
         firebaseDatabaseUrl.isNotBlank()

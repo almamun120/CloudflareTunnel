@@ -40,7 +40,7 @@ data class TunnelConfig(
             val idPart = if (tunnelId.isNotBlank()) " [ID: ${tunnelId.take(8)}...]" else ""
             "${protocol}://localhost:${localPort} -> $tunnelName$idPart ($hostname)"
         }
-        TunnelType.CLIENT -> "127.0.0.1:${localPort} <- $hostname (access client)"
+        TunnelType.CLIENT -> "127.0.0.1:${localPort} <- $hostname (${protocol.uppercase()} client)"
     }
 
     fun hasFirebase(): Boolean =

@@ -220,6 +220,9 @@ class MainActivity : AppCompatActivity() {
         // Quick টানেল শুধু HTTP(S) সাপোর্ট করে; Named টানেলে ingress দিয়ে সব প্রোটোকল চলে
         val quickProtocols = arrayOf("http", "https")
         val namedProtocols = arrayOf("http", "https", "tcp", "ssh", "rdp", "smb")
+        // Client মোড: সবই raw TCP ফরোয়ার্ড (cloudflared access tcp); প্রোটোকল বেছে নিলে ডিফল্ট পোর্ট বসে
+        val clientProtocols = arrayOf("tcp", "rdp", "ssh", "smb")
+        val defaultPorts = mapOf("rdp" to 3389, "ssh" to 22, "smb" to 445)
 
         fun currentType(): TunnelType = when (rgType.checkedRadioButtonId) {
             R.id.rbNamedTunnel -> TunnelType.NAMED
@@ -232,14 +235,26 @@ class MainActivity : AppCompatActivity() {
             layoutClient.visibility = if (t == TunnelType.CLIENT) View.VISIBLE else View.GONE
             // Firebase শুধু Quick (random URL) টানেলের জন্য
             layoutFirebase.visibility = if (t == TunnelType.QUICK) View.VISIBLE else View.GONE
-            spProtocol.visibility = if (t == TunnelType.CLIENT) View.GONE else View.VISIBLE
+            spProtocol.visibility = View.VISIBLE
             tilPort.hint = if (t == TunnelType.CLIENT) "Local proxy port (RDP app → 127.0.0.1:port)" else "Local port"
-            val list = if (t == TunnelType.NAMED) namedProtocols else quickProtocols
+            val list = when (t) { TunnelType.NAMED -> namedProtocols; TunnelType.CLIENT -> clientProtocols; else -> quickProtocols }
             val cur = spProtocol.selectedItem as? String
             spProtocol.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, list)
             spProtocol.setSelection(list.indexOf(cur).coerceAtLeast(0))
         }
         rgType.setOnCheckedChangeListener { _, _ -> applyType(currentType()) }
+        // Client মোডে প্রোটোকল বদলালে পোর্ট ফাঁকা/ডিফল্ট থাকলে ওই প্রোটোকলের ডিফল্ট পোর্ট বসাও
+        spProtocol.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                if (currentType() != TunnelType.CLIENT) return
+                val proto = clientProtocols.getOrNull(pos) ?: return
+                val cur = etPort.text.toString().trim().toIntOrNull()
+                val isAutoValue = cur == null || cur == 8080 || cur in defaultPorts.values
+                val dp = defaultPorts[proto]
+                if (dp != null && isAutoValue) etPort.setText(dp.toString())
+            }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        }
         applyType(TunnelType.QUICK)
         swFirebase.setOnCheckedChangeListener { _, on -> etFbUrl.isEnabled = on; etFbKey.isEnabled = on }
 
@@ -261,7 +276,7 @@ class MainActivity : AppCompatActivity() {
             if (c.tunnelType == TunnelType.NAMED) etHost.setText(c.hostname)
             etCred.setText(c.credentialsFile)
             etPort.setText(c.localPort.toString())
-            spProtocol.setSelection((if (c.tunnelType == TunnelType.NAMED) namedProtocols else quickProtocols).indexOf(c.protocol).coerceAtLeast(0))
+            spProtocol.setSelection((when (c.tunnelType) { TunnelType.NAMED -> namedProtocols; TunnelType.CLIENT -> clientProtocols; else -> quickProtocols }).indexOf(c.protocol).coerceAtLeast(0))
             swFirebase.isChecked = c.enableFirebaseSync
             etFbUrl.setText(c.firebaseDatabaseUrl); etFbKey.setText(c.firebaseApiKey)
         }
@@ -346,7 +361,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val name = etName.text.toString().trim().ifBlank { existing?.name ?: "Tunnel :$port" }
-                val protocol = if (client) "tcp" else (spProtocol.selectedItem as? String ?: "http")
+                val protocol = spProtocol.selectedItem as? String ?: (if (client) "tcp" else "http")
                 val cfg = TunnelConfig(
                     tunnelType = type,
                     tunnelName = if (named) cfName else "",
